@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: (c) TagStudio Contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
+from __future__ import annotations
+
 
 from datetime import datetime as dt
 from pathlib import Path
@@ -240,6 +242,7 @@ class Entry(Base):
         date_created: dt | None = None,
         date_modified: dt | None = None,
         date_added: dt | None = None,
+        folder: Any = None,
     ) -> None:
         super().__init__()
         self.path = path

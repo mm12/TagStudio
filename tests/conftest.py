@@ -5,22 +5,37 @@
 # pyright: reportUnusedFunction=false
 
 
+import os
 import sys
-from collections.abc import Callable, Generator
 from pathlib import Path
+
+CWD = Path(__file__).parent
+sys.path.insert(0, str(CWD.parent / "src"))
+sys.path.insert(0, str(CWD.parent))
+
+if sys.platform == "win32":
+    for p in sys.path:
+        for pkg in ("PySide6", "shiboken6"):
+            candidate = os.path.join(p, pkg)
+            if os.path.isdir(candidate):
+                try:
+                    os.add_dll_directory(candidate)
+                except Exception:
+                    pass
+
+from collections.abc import Callable, Generator
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 import pytest
 from PySide6.QtWidgets import QScrollArea
-from pytestqt.qtbot import QtBot
+try:
+    from pytestqt.qtbot import QtBot
+except Exception:
+    QtBot = None
 
 from tagstudio.core.library.alchemy.fields import TextField
 from tagstudio.core.media_types import MediaTypes
-
-CWD = Path(__file__).parent
-# this needs to be above `src` imports
-sys.path.insert(0, str(CWD.parent))
 
 from tagstudio.core.constants import THUMB_CACHE_NAME, TS_FOLDER_NAME
 from tagstudio.core.library.alchemy.library import Library
@@ -151,10 +166,11 @@ def entry_full(library: Library):
     yield next(library.all_entries(with_joins=True))
 
 
-@pytest.fixture(autouse=True)
-def _init_qtbot(qtbot: QtBot):
-    """Ensures that a QtBot is initialized for all subsequent tests, regardless of order."""
-    return qtbot
+if QtBot is not None:
+    @pytest.fixture(autouse=True)
+    def _init_qtbot(qtbot: QtBot):
+        """Ensures that a QtBot is initialized for all subsequent tests, regardless of order."""
+        return qtbot
 
 
 @pytest.fixture(autouse=True)
@@ -189,7 +205,7 @@ def qt_driver(library: Library, library_dir: Path):
 
         driver.app = Mock()
         driver.main_window = Mock()
-        driver.main_window.thumb_size = 128
+        driver.main_window.thumb_size = 512
         driver.main_window.thumb_layout = ThumbGridLayout(driver, QScrollArea())
         driver.main_window.menu_bar.autofill_action = Mock()
 

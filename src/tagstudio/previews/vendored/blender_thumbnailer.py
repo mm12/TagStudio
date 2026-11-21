@@ -2,11 +2,23 @@
 # SPDX-FileCopyrightText: (c) TagStudio Contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
+from __future__ import annotations
+
 """Extract an embedded thumbnail from a Blender file."""
 
 import os
 import struct
-from compression import gzip, zstd
+try:
+    from compression import gzip, zstd
+except ImportError:
+    import gzip
+    try:
+        import pyzstd as zstd
+    except ImportError:
+        try:
+            import zstandard as zstd
+        except ImportError:
+            zstd = None
 from pathlib import Path
 from typing import BinaryIO
 

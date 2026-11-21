@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: (c) TagStudio Contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
+from __future__ import annotations
+
 
 import shutil
 import subprocess
@@ -33,7 +35,7 @@ def open_file(path: str | Path, file_manager: bool = False, windows_start_comman
 
     try:
         if sys.platform == "win32":
-            normpath = str(Path(path).resolve())
+            normpath = str(Path(path).absolute())
             if file_manager:
                 command_name = "explorer"
                 command_arg = f'/select,"{normpath}"'

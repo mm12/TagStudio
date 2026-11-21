@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: (c) TagStudio Contributors
 # SPDX-License-Identifier: MIT
 
+from __future__ import annotations
+
 
 """A collection of platform-dependant strings."""
 

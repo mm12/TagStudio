@@ -4,7 +4,10 @@
 # pyright: reportPrivateUsage=false
 
 
-from compression import gzip
+try:
+    from compression import gzip
+except ImportError:
+    import gzip
 from pathlib import Path
 
 import pytest

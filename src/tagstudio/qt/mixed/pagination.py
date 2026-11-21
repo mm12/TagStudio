@@ -3,6 +3,8 @@
 
 # pyright: reportOptionalMemberAccess=false
 
+from __future__ import annotations
+
 from typing import cast, override
 from warnings import catch_warnings
 

@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: (c) TagStudio Contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
+from __future__ import annotations
+
 import typing
 from datetime import datetime as dt
 from enum import IntEnum
@@ -158,7 +160,7 @@ class Inspector(QWidget):
         if stats.duration is not None:
             self._current_stats.duration = stats.duration
 
-        self.layout().file_attrs.update_stats(filepath, self._current_stats)
+        self.layout().file_attrs.update_stats(filepath, self._current_stats, entry_id=getattr(self, '_current_entry_id', None))
 
     def _set_selection_callback(self) -> None:
         with catch_warnings(record=True):
@@ -237,6 +239,7 @@ class Inspector(QWidget):
         try:
             # No Items Selected
             if len(selected) == 0:
+                self._current_entry_id = None
                 self.layout().preview_thumb.hide_preview()
                 self._current_stats = None
                 self.layout().file_attrs.update_stats()
@@ -248,6 +251,7 @@ class Inspector(QWidget):
             # One Item Selected
             elif len(selected) == 1:
                 entry_id = selected[0]
+                self._current_entry_id = entry_id
                 entry: Entry = unwrap(self._lib.get_entry(entry_id))
 
                 filepath: Path = unwrap(self._lib.library_dir) / entry.path
@@ -257,13 +261,14 @@ class Inspector(QWidget):
                 if update_preview:
                     stats: FileAttributeData = self.layout().preview_thumb.display_file(filepath)
                     self._current_stats = stats
-                    self.layout().file_attrs.update_stats(filepath, stats)
+                    self.layout().file_attrs.update_stats(filepath, stats, entry_id=entry_id)
                 self.layout().file_attrs.update_date_label(filepath)
                 self.layout().containers.update_from_entry(entry_id)
                 self._set_selection_callback()
 
             # Multiple Selected Items
             elif len(selected) > 1:
+                self._current_entry_id = None
                 # items: list[Entry] = [self.lib.get_entry_full(x) for x in self.driver.selected]
                 self.layout().preview_thumb.hide_preview()  # TODO: Render mixed selection
                 self._current_stats = None

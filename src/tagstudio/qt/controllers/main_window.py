@@ -3,6 +3,8 @@
 
 # TODO: Split view and logic, split classes into individual files
 
+from __future__ import annotations
+
 import typing
 from collections.abc import Callable
 from pathlib import Path
@@ -353,6 +355,25 @@ class MainMenuBar(QMenuBar):
 
         self.view_menu.addSeparator()
 
+        # Previous / Next Entry navigation
+        self.previous_entry_action = QAction("Previous Entry", self)
+        self.previous_entry_action.setEnabled(False)
+        self.previous_entry_action.setShortcuts([
+            QKeySequence(","),
+            QKeySequence("["),
+            QKeySequence("<"),
+        ])
+        self.view_menu.addAction(self.previous_entry_action)
+
+        self.next_entry_action = QAction("Next Entry", self)
+        self.next_entry_action.setEnabled(False)
+        self.next_entry_action.setShortcuts([
+            QKeySequence("."),
+            QKeySequence("]"),
+            QKeySequence(">"),
+        ])
+        self.view_menu.addAction(self.next_entry_action)
+
         assign_mnemonics(self.view_menu)
         self.addMenu(self.view_menu)
 
@@ -396,6 +417,11 @@ class MainMenuBar(QMenuBar):
         self.folders_to_tags_action = QAction(Translations["menu.macros.folders_to_tags"], self)
         self.folders_to_tags_action.setEnabled(False)
         self.macros_menu.addAction(self.folders_to_tags_action)
+
+        # Paths → Fields
+        self.paths_to_fields_action = QAction(Translations["menu.macros.paths_to_fields"], self)
+        self.paths_to_fields_action.setEnabled(False)
+        self.macros_menu.addAction(self.paths_to_fields_action)
 
         assign_mnemonics(self.macros_menu)
         self.addMenu(self.macros_menu)
@@ -455,6 +481,7 @@ class MainMenuBar(QMenuBar):
 # View Component
 class MainWindow(QMainWindow):
     THUMB_SIZES: list[tuple[str, int]] = [
+        (Translations["home.thumbnail_size.xx_large"], 512),
         (Translations["home.thumbnail_size.extra_large"], 256),
         (Translations["home.thumbnail_size.large"], 192),
         (Translations["home.thumbnail_size.medium"], 128),
@@ -501,7 +528,7 @@ class MainWindow(QMainWindow):
 
         if not self.objectName():
             self.setObjectName("MainWindow")
-        self.resize(1316, 740)
+        self.resize(1974, 1110)
 
         self.setup_menu_bar()
 
@@ -633,7 +660,7 @@ class MainWindow(QMainWindow):
         self.sorting_direction_combobox.addItem(
             Translations["sorting.direction.descending"], userData=False
         )
-        self.sorting_direction_combobox.setCurrentIndex(1)  # Default: Descending
+        self.sorting_direction_combobox.setCurrentIndex(0)  # Default: Ascending
         self.extra_input_layout.addWidget(self.sorting_direction_combobox)
 
         ## Thumbnail Size placeholder
@@ -651,11 +678,13 @@ class MainWindow(QMainWindow):
         self.extra_input_layout.addWidget(self.thumb_size_combobox)
         for size in MainWindow.THUMB_SIZES:
             self.thumb_size_combobox.addItem(size[0], size[1])
-        self.thumb_size_combobox.setCurrentIndex(2)  # Default: Medium
+        self.thumb_size_combobox.setCurrentIndex(0)  # Default: XXL
 
         self.central_layout.addLayout(self.extra_input_layout, 5, 0, 1, 1)
 
     def setup_content(self, driver: QtDriver):
+        pane1_ratio = 0.20
+        pane2_ratio = 0.80
         self.content_layout = QHBoxLayout()
         self.content_layout.setObjectName("content_layout")
 
@@ -666,7 +695,21 @@ class MainWindow(QMainWindow):
         self.setup_entry_list(driver)
         self.setup_preview_panel(driver)
 
-        self.content_splitter.setStretchFactor(0, 1)
+        total_width = self.content_splitter.sizeHint().width()
+
+        init_sizes = [
+            max(
+                int(total_width * pane1_ratio),
+                self.thumb_size
+                + self.content_splitter.handleWidth()
+                + self.thumb_size // 10,
+            ),
+            int(total_width * pane2_ratio),
+        ]
+
+        self.content_splitter.setSizes(init_sizes)
+        self.content_splitter.setStretchFactor(0, 0)
+        self.content_splitter.setStretchFactor(1, 20)
         self.content_layout.addWidget(self.content_splitter)
 
         self.central_layout.addLayout(self.content_layout, 10, 0, 1, 1)

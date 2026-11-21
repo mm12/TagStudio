@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: (c) TagStudio Contributors
 # SPDX-License-Identifier: MIT
 
+from __future__ import annotations
+
 
 from collections import defaultdict
 from pathlib import Path
@@ -86,7 +88,7 @@ class Translator:
     def __format(self, text: str, **kwargs: ...) -> str:
         try:
             return text.format(**kwargs)
-        except KeyError, ValueError:
+        except (KeyError, ValueError):
             logger.error(
                 "[Translations] Error while formatting translation.",
                 text=text,

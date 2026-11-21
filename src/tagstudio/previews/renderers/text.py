@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: (c) TagStudio Contributors
 # SPDX-License-Identifier: MIT
 
+from __future__ import annotations
+
 
 import io
 import textwrap
@@ -120,8 +122,13 @@ def text_thumb(
 
     try:
         encoding: str = detect_char_encoding(filepath) or "utf-8"
-        with open(filepath, encoding=encoding) as text_file:
-            text = text_file.read(1024)
+        try:
+            with open(filepath, encoding=encoding) as text_file:
+                text = text_file.read(1024)
+        except UnicodeDecodeError:
+            with open(filepath, encoding="utf-8", errors="replace") as text_file:
+                text = text_file.read(1024)
+            encoding = "utf-8"
 
         wrapped_text = "\n".join(
             "\n".join(textwrap.wrap(line, width=40)) for line in text.splitlines()

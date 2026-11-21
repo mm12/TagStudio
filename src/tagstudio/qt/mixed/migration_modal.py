@@ -1,11 +1,16 @@
 # SPDX-FileCopyrightText: (c) TagStudio Contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
+from __future__ import annotations
+
 
 import traceback
 from pathlib import Path
 from typing import cast
-from warnings import deprecated
+try:
+    from warnings import deprecated
+except ImportError:
+    from typing_extensions import deprecated
 
 import structlog
 import wcmatch.fnmatch as fnmatch

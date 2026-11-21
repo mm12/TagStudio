@@ -3,6 +3,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Vendored from pydub
 
+from __future__ import annotations
+
 
 import array
 import base64

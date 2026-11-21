@@ -4,6 +4,8 @@
 # NOTE: This file contains Qt imports because Qt is used as the vector renderer in this case.
 # This is NOT considered part of the Qt frontend, but is technically tangled with the Qt import.
 
+from __future__ import annotations
+
 
 from io import BytesIO
 from pathlib import Path

@@ -1,9 +1,23 @@
 # SPDX-FileCopyrightText: (c) TagStudio Contributors
 # SPDX-License-Identifier: MIT
 
+from __future__ import annotations
+
 
 from collections.abc import Callable, Generator
-from compression import bz2, gzip, lzma, zstd
+try:
+    from compression import bz2, gzip, lzma, zstd
+except ImportError:
+    import bz2
+    import gzip
+    import lzma
+    try:
+        import pyzstd as zstd
+    except ImportError:
+        try:
+            import zstandard as zstd
+        except ImportError:
+            zstd = None
 from contextlib import contextmanager
 from io import BufferedIOBase
 from pathlib import Path

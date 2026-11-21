@@ -3,6 +3,8 @@
 # SPDX-FileCopyrightText: (c) TagStudio Contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
+from __future__ import annotations
+
 
 """The Library object and related methods for TagStudio."""
 
@@ -861,7 +863,7 @@ class Library:
                     self.files_not_in_library,
                     key=lambda t: -(self.library_dir / t).stat().st_ctime,
                 )
-            except FileExistsError, FileNotFoundError:
+            except (FileExistsError, FileNotFoundError):
                 print(
                     "[LIBRARY] [ERROR] Couldn't sort files, some were moved during the scanning/sorting process."
                 )
@@ -1285,7 +1287,11 @@ class Library:
             query_words: list[str] = query.split(" ")
             all_tag_terms: list[str] = []
             only_untagged: bool = "untagged" in query or "no tags" in query
-            only_empty: bool = "empty" in query or "no fields" in query
+            only_empty: bool = (
+                "empty" in query
+                or "no fields" in query
+                or "special:empty_fields" in query_words
+            )
             only_missing: bool = "missing" in query or "no file" in query
             allow_adv: bool = "filename:" in query_words
             tag_only: bool = "tag_id:" in query_words

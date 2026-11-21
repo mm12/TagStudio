@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: (c) TagStudio Contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
+from __future__ import annotations
+
 
 import enum
 import random
@@ -83,7 +85,7 @@ class BrowsingState:
 
     page_index: int = 0
     page_positions: dict[int, int] = field(default_factory=dict)
-    sorting_mode: SortingModeEnum = SortingModeEnum.DATE_ADDED
+    sorting_mode: SortingModeEnum = SortingModeEnum.PATH
     ascending: bool = False
     random_seed: float = 0
 
@@ -154,3 +156,12 @@ class BrowsingState:
 
     def with_show_hidden_entries(self, show_hidden_entries: bool) -> BrowsingState:
         return replace(self, show_hidden_entries=show_hidden_entries)
+
+
+class FieldTypeEnum(enum.Enum):
+    TEXT_LINE = "Text Line"
+    TEXT_BOX = "Text Box"
+    TAGS = "Tags"
+    DATETIME = "Datetime"
+    BOOLEAN = "Checkbox"
+    NUMBER = "Number"

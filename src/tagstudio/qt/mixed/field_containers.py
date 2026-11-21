@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: (c) TagStudio Contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
+from __future__ import annotations
+
 
 import typing
 from collections.abc import Callable
@@ -10,6 +12,7 @@ from warnings import catch_warnings
 
 import structlog
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -152,6 +155,7 @@ class FieldContainers(QWidget):
     def hide_containers(self) -> None:
         """Hide all field and tag containers."""
         for c in self._containers:
+            c.set_search_callback()
             c.setHidden(True)
 
     def get_tag_categories(self, tags: set[Tag]) -> dict[Tag | None, set[Tag]]:
@@ -302,6 +306,12 @@ class FieldContainers(QWidget):
                     partial(self.update_text_field_callback, field, self.top_entry_id)
                 )
 
+                container.set_search_callback(
+                    lambda checked=False, f=field: self.search_for_field(f)
+                )
+                container.set_search_callback(
+                    lambda checked=False, f=field: self.search_for_field(f)
+                )
                 container.set_edit_callback(edit_modal.show)
                 container.set_remove_callback(
                     lambda: self.remove_message_box(
@@ -321,7 +331,7 @@ class FieldContainers(QWidget):
                     text = self.driver.settings.format_datetime(
                         DatetimePicker.string2dt(field.value)
                     )
-                except ValueError, AssertionError:
+                except (ValueError, AssertionError):
                     text = str(field.value)
             else:
                 text = f"<i>{Translations['field.mixed_data']}</i>"
@@ -487,3 +497,37 @@ class FieldContainers(QWidget):
         if not entry_:
             return []
         return [tag.id for tag in entry_.tags]
+
+    def search_for_field(self, field: BaseField) -> None:
+        """Build a field query from the current field and execute it.
+
+        Modifier behavior:
+        - Shift: append (otherwise replace)
+        - Ctrl: negate the field clause
+        - Alt: use OR when appending (otherwise default AND behavior)
+        """
+        raw_value = "" if field.value is None else str(field.value)
+        escaped = raw_value.replace("\\", "\\\\").replace('"', '\\"')
+        field_name = field.name.replace("\\", "\\\\").replace('"', '\\"')
+        field_query = f'field:"{field_name}={escaped}"'
+
+        modifiers = QGuiApplication.keyboardModifiers()
+        has_shift = bool(modifiers & Qt.KeyboardModifier.ShiftModifier)
+        has_ctrl = bool(modifiers & Qt.KeyboardModifier.ControlModifier)
+        has_alt = bool(modifiers & Qt.KeyboardModifier.AltModifier)
+        existing_query = self.driver.main_window.search_field.text().strip()
+
+        clause = f"NOT {field_query}" if has_ctrl else field_query
+
+        if has_shift:
+            if existing_query:
+                separator = " OR " if has_alt else " "
+                query = f"{existing_query}{separator}{clause}"
+            else:
+                query = clause
+        else:
+            query = clause
+
+        self.driver.main_window.search_field.setText(query)
+        current = self.driver.browsing_history.current
+        self.driver.update_browsing_state(current.with_search_query(query))

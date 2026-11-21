@@ -1,16 +1,21 @@
 # SPDX-FileCopyrightText: (c) TagStudio Contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
+from __future__ import annotations
+
 
 import re
 from typing import TYPE_CHECKING, override
 
 import structlog
-from sqlalchemy import ColumnElement, and_, distinct, false, func, literal, or_, select
+from datetime import datetime as _dt, timedelta as _timedelta
+
+from sqlalchemy import ColumnElement, and_, distinct, false, func, literal, or_, select, true
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.operators import ilike_op
 
 from tagstudio.core.library.alchemy.constants import TAG_CHILDREN_ID_QUERY
+from tagstudio.core.library.alchemy.fields import DatetimeField, TextField
 from tagstudio.core.library.alchemy.joins import TagEntry
 from tagstudio.core.library.alchemy.models import Entry, Tag, TagAlias
 from tagstudio.core.media_types import MediaTypeGroup, MediaTypes
@@ -33,6 +38,28 @@ else:
     Library = None  # don't import library because of circular imports
 
 logger = structlog.get_logger(__name__)
+
+_DATE_DURATION_PATTERN = re.compile(r"^(?P<amount>\d+)\s*(?P<unit>[a-zA-Z]+)$")
+_FIELD_SELECTOR_PATTERN = re.compile(r"^(?P<field>.+?)(?:#(?P<index>[1-9]\d*))?$")
+_DATE_DURATION_UNITS_TO_DAYS: dict[str, int] = {
+    "d": 1,
+    "day": 1,
+    "days": 1,
+    "w": 7,
+    "week": 7,
+    "weeks": 7,
+    "m": 30,
+    "month": 30,
+    "months": 30,
+    "y": 365,
+    "year": 365,
+    "years": 365,
+}
+_DATE_DURATION_UNITS_TO_HOURS: dict[str, int] = {
+    "h": 1,
+    "hour": 1,
+    "hours": 1,
+}
 
 
 class SQLBoolExpressionBuilder(BaseVisitor[ColumnElement[bool]]):
@@ -57,7 +84,7 @@ class SQLBoolExpressionBuilder(BaseVisitor[ColumnElement[bool]]):
     @override
     def visit_constraint(self, node: Constraint) -> ColumnElement[bool]:
         """Returns a Boolean Expression that is true, if the Entry satisfies the constraint."""
-        if len(node.properties) != 0:
+        if len(node.properties) != 0 and node.type != ConstraintType.Field:
             raise NotImplementedError("Properties are not implemented yet")  # TODO TSQLANG
 
         if node.type == ConstraintType.Tag:
@@ -65,29 +92,47 @@ class SQLBoolExpressionBuilder(BaseVisitor[ColumnElement[bool]]):
         elif node.type == ConstraintType.TagID:
             return self.__entry_has_any_tags([int(node.value)])
         elif node.type == ConstraintType.Path:
+            path_value = node.value
             ilike = False
             glob = False
+            regex = False
 
             # Smartcase check
-            if node.value == node.value.lower():
+            if path_value == path_value.lower():
                 ilike = True
-            if node.value.startswith("*") or node.value.endswith("*"):
+            if path_value.startswith("*") or path_value.endswith("*"):
                 glob = True
+            if len(path_value) >= 2 and path_value.startswith("/") and path_value.endswith("/"):
+                regex = True
 
-            if ilike and glob:
+            if regex:
+                regex_pattern = path_value[1:-1]
+                # search using raw regex
+                try:
+                    re.compile(regex_pattern)
+                    logger.info("ConstraintType.Path", ilike=False, glob=False, re=regex_pattern)
+                    return Entry.path.regexp_match(regex_pattern)
+                except re.error as exc:
+                    logger.error(
+                        "Invalid regex in path constraint; falling back to substring match",
+                        pattern=regex_pattern,
+                        error=str(exc),
+                    )
+                    return ilike_op(Entry.path, f"%{regex_pattern}%")
+            elif ilike and glob:
                 logger.info("ConstraintType.Path", ilike=True, glob=True)
-                return func.lower(Entry.path).op("GLOB")(f"{node.value.lower()}")
+                return func.lower(Entry.path).op("GLOB")(f"{path_value.lower()}")
             elif ilike:
                 logger.info("ConstraintType.Path", ilike=True, glob=False)
-                return ilike_op(Entry.path, f"%{node.value}%")
+                return ilike_op(Entry.path, f"%{path_value}%")
             elif glob:
                 logger.info("ConstraintType.Path", ilike=False, glob=True)
-                return Entry.path.op("GLOB")(node.value)
+                return Entry.path.op("GLOB")(path_value)
             else:
                 logger.info(
-                    "ConstraintType.Path", ilike=False, glob=False, re=re.escape(node.value)
+                    "ConstraintType.Path", ilike=False, glob=False, re=re.escape(path_value)
                 )
-                return Entry.path.regexp_match(re.escape(node.value))
+                return Entry.path.regexp_match(re.escape(path_value))
         elif node.type == ConstraintType.MediaType:
             key = (
                 MediaTypes.get_group_key_from_name(
@@ -110,9 +155,114 @@ class SQLBoolExpressionBuilder(BaseVisitor[ColumnElement[bool]]):
             for compound_ext in MediaTypes.get_compound_exts(ext):
                 extensions |= MediaTypes.get_equivalent_exts(compound_ext)
             return self._entry_has_any_ext(extensions)
-        elif node.type == ConstraintType.Special:  # noqa: SIM102 unnecessary once there is a second special constraint
+        elif node.type == ConstraintType.Special:
             if node.value.lower() == "untagged":
                 return ~Entry.id.in_(select(Entry.id).join(TagEntry))
+            elif node.value.lower() in ["empty_fields", "no_fields"]:
+                has_text = select(TextField.entry_id).distinct()
+                has_datetime = select(DatetimeField.entry_id).distinct()
+                return and_(
+                    ~Entry.id.in_(has_text),
+                    ~Entry.id.in_(has_datetime),
+                )
+        elif node.type == ConstraintType.Date:
+            now = _dt.now()
+            threshold: _dt | None = None
+            raw_val = node.value.strip().lower()
+
+            if raw_val in _DATE_DURATION_UNITS_TO_DAYS:
+                threshold = now - _timedelta(days=_DATE_DURATION_UNITS_TO_DAYS[raw_val])
+            else:
+                m = _DATE_DURATION_PATTERN.fullmatch(raw_val)
+                if m:
+                    amt = int(m.group("amount"))
+                    unit = m.group("unit").lower()
+                    if unit in _DATE_DURATION_UNITS_TO_HOURS:
+                        threshold = now - _timedelta(hours=amt * _DATE_DURATION_UNITS_TO_HOURS[unit])
+                    elif unit in _DATE_DURATION_UNITS_TO_DAYS:
+                        threshold = now - _timedelta(days=amt * _DATE_DURATION_UNITS_TO_DAYS[unit])
+
+            if threshold is not None:
+                return Entry.date_added >= threshold
+
+            return ilike_op(func.coalesce(Entry.date_added, ""), f"%{node.value}%")
+        elif node.type == ConstraintType.Order:
+            # Order constraints affect result sorting, not filtering.
+            return true()
+        elif node.type == ConstraintType.Field:
+            field_spec = node.value.strip()
+            field_name_raw, search_term = self.__split_field_search_spec(field_spec)
+            field_name, field_occurrence_index = self.__parse_field_selector(field_name_raw)
+
+            field_name_lower = field_name.strip().lower()
+            field_name_under = field_name_lower.replace(" ", "_")
+
+            if field_occurrence_index is not None:
+                ranked_text = (
+                    select(
+                        TextField.entry_id.label("entry_id"),
+                        TextField.value.label("value"),
+                        func.row_number()
+                        .over(
+                            partition_by=(TextField.entry_id, TextField.name),
+                            order_by=TextField.id.asc(),
+                        )
+                        .label("row_num"),
+                    )
+                    .where(
+                        or_(
+                            func.lower(TextField.name) == field_name_lower,
+                            func.lower(func.replace(TextField.name, " ", "_")) == field_name_under,
+                        )
+                    )
+                    .subquery()
+                )
+
+                ranked_datetime = (
+                    select(
+                        DatetimeField.entry_id.label("entry_id"),
+                        DatetimeField.value.label("value"),
+                        func.row_number()
+                        .over(
+                            partition_by=(DatetimeField.entry_id, DatetimeField.name),
+                            order_by=DatetimeField.id.asc(),
+                        )
+                        .label("row_num"),
+                    )
+                    .where(
+                        or_(
+                            func.lower(DatetimeField.name) == field_name_lower,
+                            func.lower(func.replace(DatetimeField.name, " ", "_")) == field_name_under,
+                        )
+                    )
+                    .subquery()
+                )
+
+                text_stmt = select(ranked_text.c.entry_id).where(
+                    ranked_text.c.row_num == field_occurrence_index,
+                    self.__string_match_expression(ranked_text.c.value, search_term),
+                )
+                datetime_stmt = select(ranked_datetime.c.entry_id).where(
+                    ranked_datetime.c.row_num == field_occurrence_index,
+                    self.__string_match_expression(ranked_datetime.c.value, search_term),
+                )
+                return Entry.id.in_(text_stmt.union(datetime_stmt))
+
+            text_stmt = select(TextField.entry_id).where(
+                or_(
+                    func.lower(TextField.name) == field_name_lower,
+                    func.lower(func.replace(TextField.name, " ", "_")) == field_name_under,
+                ),
+                self.__string_match_expression(TextField.value, search_term),
+            )
+            datetime_stmt = select(DatetimeField.entry_id).where(
+                or_(
+                    func.lower(DatetimeField.name) == field_name_lower,
+                    func.lower(func.replace(DatetimeField.name, " ", "_")) == field_name_under,
+                ),
+                self.__string_match_expression(DatetimeField.value, search_term),
+            )
+            return Entry.id.in_(text_stmt.union(datetime_stmt))
 
         # raise exception if Constraint stays unhandled
         raise NotImplementedError("This type of constraint is not implemented yet")
@@ -207,7 +357,7 @@ class SQLBoolExpressionBuilder(BaseVisitor[ColumnElement[bool]]):
                         pass
                     case ConstraintType.Path:
                         pass
-                    case ConstraintType.Special:
+                    case ConstraintType.Special | ConstraintType.Date | ConstraintType.Order | ConstraintType.Field:
                         pass
                     case _:
                         raise NotImplementedError(f"Unhandled constraint: '{term.type}'")
@@ -230,3 +380,37 @@ class SQLBoolExpressionBuilder(BaseVisitor[ColumnElement[bool]]):
         return Entry.id.in_(
             select(TagEntry.entry_id).where(TagEntry.tag_id.in_(tag_ids)).distinct()
         )
+
+    def __split_field_search_spec(self, value: str) -> tuple[str, str]:
+        if "=" in value:
+            field_name, search_term = value.split("=", 1)
+            return field_name.strip(), search_term.strip()
+
+        if ":" in value:
+            field_name, search_term = value.split(":", 1)
+            return field_name.strip(), search_term.strip()
+
+        # `field:"name"` means "any non-empty value for this field".
+        return value.strip(), "*"
+
+    def __parse_field_selector(self, value: str) -> tuple[str, int | None]:
+        match = _FIELD_SELECTOR_PATTERN.fullmatch(value.strip())
+        if match is None:
+            return value.strip(), None
+
+        field_name = (match.group("field") or "").strip()
+        index_text = match.group("index")
+        return field_name, int(index_text) if index_text is not None else None
+
+    def __string_match_expression(self, value_column: ColumnElement, search_term: str) -> ColumnElement[bool]:  # type: ignore
+        normalized = search_term.strip()
+
+        if normalized == "*":
+            return and_(value_column.is_not(None), func.trim(value_column) != "")
+
+        if "*" in normalized or "?" in normalized:
+            if normalized == normalized.lower():
+                return func.lower(value_column).op("GLOB")(normalized.lower())
+            return value_column.op("GLOB")(normalized)
+
+        return ilike_op(value_column, f"%{normalized}%")

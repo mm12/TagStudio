@@ -5,6 +5,8 @@
 
 # pyright: reportOptionalMemberAccess=false
 
+from __future__ import annotations
+
 
 """PySide6 port of the widgets/layouts/flowlayout example from Qt v6.x."""
 

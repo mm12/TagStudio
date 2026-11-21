@@ -5,6 +5,8 @@
 # SIGTERM handling based on the implementation by Virgil Dupras for dupeGuru:
 # https://github.com/arsenetar/dupeguru/blob/master/run.py#L71
 
+from __future__ import annotations
+
 
 """A Qt driver for TagStudio."""
 
@@ -23,7 +25,10 @@ from queue import Queue
 from typing import TypeVar
 from warnings import catch_warnings
 
-import semver
+try:
+    import semver
+except ImportError:
+    semver = None
 import structlog
 from humanfriendly import format_size, format_timespan  # pyright: ignore[reportUnknownVariableType]
 from PySide6.QtCore import QObject, QSettings, Qt, QThread, QThreadPool, QTimer, Signal
@@ -79,6 +84,7 @@ from tagstudio.qt.mixed.drop_import_modal import DropImportModal
 from tagstudio.qt.mixed.fix_dupe_files import FixDupeFilesModal
 from tagstudio.qt.mixed.fix_unlinked import FixUnlinkedEntriesModal
 from tagstudio.qt.mixed.folders_to_tags import FoldersToTagsModal
+from tagstudio.qt.mixed.paths_to_fields import PathsToFieldsModal
 from tagstudio.qt.mixed.item_thumb import BadgeType
 from tagstudio.qt.mixed.migration_modal import JsonMigrationModal
 from tagstudio.qt.mixed.settings_panel import SettingsPanel
@@ -596,6 +602,21 @@ class QtDriver(DriverMixin, QObject):
             create_folders_tags_modal
         )
 
+        def create_paths_to_fields_modal():
+            if not hasattr(self, "paths_to_fields_modal"):
+                self.paths_to_fields_modal = PathsToFieldsModal(self.lib, self)
+            self.paths_to_fields_modal.show()
+
+        self.main_window.menu_bar.paths_to_fields_action.triggered.connect(
+            create_paths_to_fields_modal
+        )
+        self.main_window.menu_bar.previous_entry_action.triggered.connect(
+            lambda: self.navigate_selected_entry(-1)
+        )
+        self.main_window.menu_bar.next_entry_action.triggered.connect(
+            lambda: self.navigate_selected_entry(1)
+        )
+
         # endregion
 
         # region Help Menu ============================================================
@@ -854,6 +875,7 @@ class QtDriver(DriverMixin, QObject):
             self.main_window.menu_bar.fix_dupe_files_action.setEnabled(False)
             self.main_window.menu_bar.clear_thumb_cache_action.setEnabled(False)
             self.main_window.menu_bar.folders_to_tags_action.setEnabled(False)
+            self.main_window.menu_bar.paths_to_fields_action.setEnabled(False)
             self.main_window.menu_bar.library_info_action.setEnabled(False)
         except AttributeError:
             logger.warning(
@@ -924,6 +946,33 @@ class QtDriver(DriverMixin, QObject):
         """Callback to search for a given Tag ID."""
         self.main_window.search_field.setText(f"tag_id:{tag_id}")
         self.update_browsing_state(BrowsingState.from_tag_id(tag_id, self.browsing_history.current))
+
+    def navigate_selected_entry(self, delta: int):
+        """Move the single selection by delta (-1 for previous, +1 for next)."""
+        selected = self.selected
+        if len(selected) != 1:
+            return
+        current_id = selected[0]
+        entry_ids = self.main_window.thumb_layout._entry_ids
+        try:
+            idx = entry_ids.index(current_id)
+        except ValueError:
+            return
+        new_idx = idx + delta
+        if new_idx < 0 or new_idx >= len(entry_ids):
+            return
+        new_id = entry_ids[new_idx]
+
+        # Clear previous selection and select the new entry
+        self.clear_selected()
+        self.select_entry(new_id)
+        self.main_window.thumb_layout.scroll_to(new_id)
+        self.main_window.thumb_layout.update()
+
+        # Update UI and preview
+        self.set_select_actions_visibility()
+        self.set_clipboard_menu_viability()
+        self.main_window.preview_panel.set_selection(self.selected)
 
     def select_all_action_callback(self):
         """Set the selection to all visible items."""
@@ -1352,9 +1401,33 @@ class QtDriver(DriverMixin, QObject):
             self.main_window.menu_bar.clear_select_action.setEnabled(False)
             self.main_window.menu_bar.delete_file_action.setEnabled(False)
 
+        # Enable/disable previous/next entry navigation when exactly one item is selected
+        try:
+            prev_action = self.main_window.menu_bar.previous_entry_action
+            next_action = self.main_window.menu_bar.next_entry_action
+        except AttributeError:
+            prev_action = None
+            next_action = None
+
+        if prev_action and next_action:
+            enabled_prev = False
+            enabled_next = False
+            if len(self.selected) == 1 and self.main_window.thumb_layout._entry_ids:
+                try:
+                    cur = self.selected[0]
+                    idx = self.main_window.thumb_layout._entry_ids.index(cur)
+                    enabled_prev = idx > 0
+                    enabled_next = idx < (len(self.main_window.thumb_layout._entry_ids) - 1)
+                except Exception:
+                    enabled_prev = False
+                    enabled_next = False
+
+            prev_action.setEnabled(enabled_prev)
+            next_action.setEnabled(enabled_next)
+
     def update_completions_list(self, text: str) -> None:
         matches = re.search(
-            r"((?:.* )?)(mediatype|filetype|path|tag|tag_id):(\"?[A-Za-z0-9\ \t]+\"?)?", text
+            r"((?:.* )?)(mediatype|filetype|path|tag|tag_id|order|field):(\"?[A-Za-z0-9_\ \t#=:\\*\?-]+\"?)?", text
         )
 
         completion_list: list[str] = []
@@ -1365,7 +1438,10 @@ class QtDriver(DriverMixin, QObject):
                 "path:",
                 "tag:",
                 "tag_id:",
+                "order:",
+                "field:",
                 "special:untagged",
+                "special:empty_fields",
             ]
             self.main_window.search_field_completion_list.setStringList(completion_list)
 
@@ -1403,6 +1479,18 @@ class QtDriver(DriverMixin, QObject):
             completion_list = list(
                 map(lambda x: prefix + "filetype:" + x.replace(".", ""), extensions_list)
             )
+        elif query_type == "field":
+            completion_list = []
+            for template in self.lib.field_templates:
+                completion_list.extend(
+                    [
+                        f'{prefix}field:"{template.name}=*"',
+                        f'{prefix}field:"{template.name}#2=*"',
+                        f'{prefix}order:{template.name}',
+                        f'{prefix}order:{template.name}#2',
+                        f'{prefix}order:"{template.name}=*!*"',
+                    ]
+                )
 
         update_completion_list: bool = (
             completion_list != self.main_window.search_field_completion_list.stringList()
@@ -1629,7 +1717,10 @@ class QtDriver(DriverMixin, QObject):
         if not last_version_opened:
             return True
         try:
-            return semver.Version.parse(str(last_version_opened)) < semver.Version.parse(VERSION)
+            if semver is not None:
+                return semver.Version.parse(str(last_version_opened)) < semver.Version.parse(VERSION)
+            from packaging.version import Version
+            return Version(str(last_version_opened)) < Version(VERSION)
         except ValueError:
             return str(last_version_opened) != VERSION
 
@@ -1748,6 +1839,7 @@ class QtDriver(DriverMixin, QObject):
         self.main_window.menu_bar.fix_dupe_files_action.setEnabled(True)
         self.main_window.menu_bar.clear_thumb_cache_action.setEnabled(True)
         self.main_window.menu_bar.folders_to_tags_action.setEnabled(True)
+        self.main_window.menu_bar.paths_to_fields_action.setEnabled(True)
         self.main_window.menu_bar.library_info_action.setEnabled(True)
 
         self.main_window.preview_panel.set_selection(self.selected)

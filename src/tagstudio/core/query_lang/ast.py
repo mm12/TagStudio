@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: MIT
 
 
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
 from enum import Enum
 from typing import TypeVar, override
@@ -14,9 +16,12 @@ class ConstraintType(Enum):
     FileType = 3
     Path = 4
     Special = 5
+    Order = 6
+    Date = 7
+    Field = 8
 
     @staticmethod
-    def from_string(text: str) -> ConstraintType | None:
+    def from_string(text: str) -> "ConstraintType | None":
         return {
             "tag": ConstraintType.Tag,
             "tag_id": ConstraintType.TagID,
@@ -24,6 +29,9 @@ class ConstraintType(Enum):
             "filetype": ConstraintType.FileType,
             "path": ConstraintType.Path,
             "special": ConstraintType.Special,
+            "order": ConstraintType.Order,
+            "date": ConstraintType.Date,
+            "field": ConstraintType.Field,
         }.get(text.lower())
 
 

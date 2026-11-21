@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: CC-BY-SA-4.0
 # See: https://stackoverflow.com/questions/54230005/qmovie-with-border-radius/54231484#54231484
 
+from __future__ import annotations
+
 
 from typing import override
 

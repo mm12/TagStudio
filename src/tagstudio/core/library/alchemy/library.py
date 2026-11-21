@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: (c) TagStudio Contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
+from __future__ import annotations
+
 
 import re
 import shutil
@@ -25,6 +27,7 @@ from sqlalchemy import (
     Update,
     and_,
     asc,
+    case,
     create_engine,
     delete,
     desc,
@@ -94,6 +97,7 @@ from tagstudio.core.library.alchemy.models import (
 from tagstudio.core.library.alchemy.visitors import SQLBoolExpressionBuilder
 from tagstudio.core.library.ignore import migrate_ext_list
 from tagstudio.core.library.json.library import Library as JsonLibrary
+from tagstudio.core.query_lang.ast import ANDList, AST, Constraint, ConstraintType, Not, ORList
 from tagstudio.core.utils.types import unwrap
 
 if TYPE_CHECKING:
@@ -350,6 +354,22 @@ class Library:
                 return f"{tag.name} ({disam_name})"
         else:
             return tag.name
+
+    def get_tag_count(self, tag_id: int) -> int:
+        """Return the number of entries that have the given tag id."""
+        if not self.engine:
+            return 0
+        with Session(self.engine) as session:
+            cnt = session.scalar(select(func.count()).select_from(TagEntry).where(TagEntry.tag_id == tag_id))
+            return int(cnt or 0)
+
+    def entry_count(self) -> int:
+        """Return the total number of entries in the library."""
+        if not self.engine:
+            return 0
+        with Session(self.engine) as session:
+            count = session.scalar(select(func.count(Entry.id)))
+            return int(count or 0)
 
     def open_library(self, library_dir: Path, in_memory: bool = False) -> OpenLibraryResult:
         """Wrapper for open_sqlite_library and create_sqlite_library.
@@ -784,6 +804,86 @@ class Library:
         assert isinstance(search, BrowsingState)
         assert self.library_dir
 
+        def _extract_order_constraint(
+            node: AST | None,
+            order_negated: bool = False,
+        ) -> tuple[AST | None, list[tuple[str, bool]]]:
+            if node is None:
+                return None, []
+
+            if isinstance(node, Constraint):
+                if node.type == ConstraintType.Order:
+                    field_key = node.value.strip().strip('"').strip("'")
+                    if field_key:
+                        return None, [(field_key, order_negated)]
+                    return None, []
+                return node, []
+
+            if isinstance(node, ANDList):
+                terms: list[AST] = []
+                order_specs: list[tuple[str, bool]] = []
+                for term in node.terms:
+                    filtered, nested_specs = _extract_order_constraint(term, order_negated)
+                    if filtered is not None:
+                        terms.append(filtered)
+                    order_specs.extend(nested_specs)
+
+                if len(terms) == 0:
+                    return None, order_specs
+                if len(terms) == 1:
+                    return terms[0], order_specs
+                return ANDList(terms), order_specs
+
+            if isinstance(node, ORList):
+                elements: list[AST] = []
+                order_specs: list[tuple[str, bool]] = []
+                for element in node.elements:
+                    filtered, nested_specs = _extract_order_constraint(element, order_negated)
+                    if filtered is not None:
+                        elements.append(filtered)
+                    order_specs.extend(nested_specs)
+
+                if len(elements) == 0:
+                    return None, order_specs
+                if len(elements) == 1:
+                    return elements[0], order_specs
+                return ORList(elements), order_specs
+
+            if isinstance(node, Not):
+                filtered, nested_specs = _extract_order_constraint(node.child, not order_negated)
+                if filtered is None:
+                    return None, nested_specs
+                return Not(filtered), nested_specs
+
+            return node, []
+
+        def _parse_field_selector(value: str) -> tuple[str, int | None]:
+            match = re.fullmatch(r"(?P<field>.+?)(?:#(?P<index>[1-9]\d*))?", value.strip())
+            if match is None:
+                return value.strip(), None
+
+            field_name = (match.group("field") or "").strip()
+            index_text = match.group("index")
+            return field_name, int(index_text) if index_text is not None else None
+
+        def _split_order_spec(value: str) -> tuple[str, str | None]:
+            if "=" in value:
+                field_spec, value_match = value.split("=", 1)
+                return field_spec.strip(), value_match.strip()
+            return value.strip(), None
+
+        def _value_match_expression(column, matcher: str):
+            normalized = matcher.strip()
+            if normalized == "*":
+                return and_(column.is_not(None), func.trim(column) != "")
+
+            if "*" in normalized or "?" in normalized:
+                if normalized == normalized.lower():
+                    return func.lower(column).op("GLOB")(normalized.lower())
+                return column.op("GLOB")(normalized)
+
+            return column.ilike(f"%{normalized}%")
+
         with Session(unwrap(self.engine), expire_on_commit=False) as session:
             if page_size:
                 statement = (
@@ -795,6 +895,7 @@ class Library:
                 statement = select(Entry.id)
 
             ast = search.ast
+            filter_ast, order_specs = _extract_order_constraint(ast)
 
             if not search.show_hidden_entries:
                 hidden_tag_ids = select(Tag.id).where(Tag.is_hidden)
@@ -803,9 +904,9 @@ class Library:
                 )
                 statement = statement.where(Entry.id.not_in(hidden_entry_ids))
 
-            if ast:
+            if filter_ast:
                 start_time = time.time()
-                statement = statement.where(SQLBoolExpressionBuilder(self).visit(ast))
+                statement = statement.where(SQLBoolExpressionBuilder(self).visit(filter_ast))
                 end_time = time.time()
                 logger.info(
                     f"SQL Expression Builder finished ({format_timespan(end_time - start_time)})"
@@ -823,6 +924,168 @@ class Library:
                     sort_on = func.lower(Entry.path)
                 case SortingModeEnum.RANDOM:
                     sort_on = func.sin(Entry.id * search.random_seed)
+
+            for idx, (order_field_key, order_field_negated) in enumerate(order_specs):
+                order_field_spec, order_value_match = _split_order_spec(order_field_key)
+                order_field_name, order_field_occurrence = _parse_field_selector(order_field_spec)
+                normalized_order_key = order_field_name.strip().lower().replace(" ", "_")
+
+                effective_order_ascending = search.ascending
+                if order_field_negated:
+                    effective_order_ascending = not effective_order_ascending
+
+                if normalized_order_key in ("filename", "file_name"):
+                    statement = statement.order_by(
+                        asc(func.lower(Entry.filename)) if effective_order_ascending else desc(func.lower(Entry.filename))
+                    )
+                    continue
+                elif normalized_order_key in ("path", "file.path"):
+                    statement = statement.order_by(
+                        asc(func.lower(Entry.path)) if effective_order_ascending else desc(func.lower(Entry.path))
+                    )
+                    continue
+                elif normalized_order_key in ("date_added", "file.date_added", "id"):
+                    statement = statement.order_by(
+                        asc(Entry.id) if effective_order_ascending else desc(Entry.id)
+                    )
+                    continue
+                elif normalized_order_key in ("date_created", "file.date_created"):
+                    statement = statement.order_by(
+                        asc(Entry.date_created) if effective_order_ascending else desc(Entry.date_created)
+                    )
+                    continue
+                elif normalized_order_key in ("date_modified", "file.date_modified"):
+                    statement = statement.order_by(
+                        asc(Entry.date_modified) if effective_order_ascending else desc(Entry.date_modified)
+                    )
+                    continue
+                elif normalized_order_key == "random":
+                    statement = statement.order_by(func.sin(Entry.id * search.random_seed))
+                    continue
+
+                candidate_names = list(
+                    session.scalars(
+                        select(TextField.name)
+                        .where(
+                            or_(
+                                func.lower(TextField.name) == normalized_order_key,
+                                func.lower(func.replace(TextField.name, " ", "_")) == normalized_order_key,
+                            )
+                        )
+                        .union(
+                            select(DatetimeField.name)
+                            .where(
+                                or_(
+                                    func.lower(DatetimeField.name) == normalized_order_key,
+                                    func.lower(func.replace(DatetimeField.name, " ", "_")) == normalized_order_key,
+                                )
+                            )
+                        )
+                    )
+                )
+
+                if not candidate_names:
+                    continue
+
+                text_filters = [
+                    or_(
+                        func.lower(TextField.name) == normalized_order_key,
+                        func.lower(func.replace(TextField.name, " ", "_")) == normalized_order_key,
+                    ),
+                    TextField.value.is_not(None),
+                    func.trim(TextField.value) != "",
+                ]
+                datetime_filters = [
+                    or_(
+                        func.lower(DatetimeField.name) == normalized_order_key,
+                        func.lower(func.replace(DatetimeField.name, " ", "_")) == normalized_order_key,
+                    ),
+                    DatetimeField.value.is_not(None),
+                    func.trim(DatetimeField.value) != "",
+                ]
+                if order_value_match is not None:
+                    text_filters.append(_value_match_expression(TextField.value, order_value_match))
+                    datetime_filters.append(_value_match_expression(DatetimeField.value, order_value_match))
+
+                t_alias = f"text_order_{idx}"
+                dt_alias = f"dt_order_{idx}"
+
+                if order_field_occurrence is None:
+                    text_order_subquery = (
+                        select(
+                            TextField.entry_id.label("entry_id"),
+                            func.min(func.lower(func.trim(TextField.value))).label("order_value"),
+                        )
+                        .where(and_(*text_filters))
+                        .group_by(TextField.entry_id)
+                        .subquery(t_alias)
+                    )
+                    datetime_order_subquery = (
+                        select(
+                            DatetimeField.entry_id.label("entry_id"),
+                            func.min(func.lower(func.trim(DatetimeField.value))).label("order_value"),
+                        )
+                        .where(and_(*datetime_filters))
+                        .group_by(DatetimeField.entry_id)
+                        .subquery(dt_alias)
+                    )
+                else:
+                    ranked_text = (
+                        select(
+                            TextField.entry_id.label("entry_id"),
+                            func.lower(func.trim(TextField.value)).label("order_value"),
+                            func.row_number()
+                            .over(
+                                partition_by=(TextField.entry_id, TextField.name),
+                                order_by=TextField.id.asc(),
+                            )
+                            .label("row_num"),
+                        )
+                        .where(and_(*text_filters))
+                        .subquery()
+                    )
+                    ranked_datetime = (
+                        select(
+                            DatetimeField.entry_id.label("entry_id"),
+                            func.lower(func.trim(DatetimeField.value)).label("order_value"),
+                            func.row_number()
+                            .over(
+                                partition_by=(DatetimeField.entry_id, DatetimeField.name),
+                                order_by=DatetimeField.id.asc(),
+                            )
+                            .label("row_num"),
+                        )
+                        .where(and_(*datetime_filters))
+                        .subquery()
+                    )
+                    text_order_subquery = (
+                        select(ranked_text.c.entry_id, ranked_text.c.order_value)
+                        .where(ranked_text.c.row_num == order_field_occurrence)
+                        .subquery(t_alias)
+                    )
+                    datetime_order_subquery = (
+                        select(ranked_datetime.c.entry_id, ranked_datetime.c.order_value)
+                        .where(ranked_datetime.c.row_num == order_field_occurrence)
+                        .subquery(dt_alias)
+                    )
+
+                statement = statement.outerjoin(
+                    text_order_subquery, text_order_subquery.c.entry_id == Entry.id
+                )
+                statement = statement.outerjoin(
+                    datetime_order_subquery, datetime_order_subquery.c.entry_id == Entry.id
+                )
+
+                order_value = func.coalesce(
+                    text_order_subquery.c.order_value,
+                    datetime_order_subquery.c.order_value,
+                )
+                has_order_value = order_value.is_not(None)
+
+                statement = statement.order_by(case((has_order_value, 0), else_=1))
+                statement = statement.order_by(
+                    asc(order_value) if effective_order_ascending else desc(order_value)
+                )
 
             statement = statement.order_by(asc(sort_on) if search.ascending else desc(sort_on))
 
@@ -1121,6 +1384,114 @@ class Library:
                 session.rollback()
                 return False
         return True
+
+
+    @property
+    def folder(self) -> Path | None:
+        return self.library_dir
+
+    @folder.setter
+    def folder(self, val: Path | None) -> None:
+        self.library_dir = val
+
+    @property
+    def default_fields(self) -> list[BaseField]:
+        """Return default fields for new entries."""
+        fields: list[BaseField] = []
+        for t in self.field_templates:
+            if getattr(t, "name", "") == "Title":
+                fields.append(t.to_field())
+        if not fields:
+            fields.append(TextField(name="Title"))
+        return fields
+
+    def add_field_to_entry(
+        self,
+        entry_id: int,
+        field_id: str | None = None,
+        value: Any = None,
+        field: BaseField | None = None,
+    ) -> bool:
+        """Add a field to an Entry by field name or BaseField object."""
+        if field is not None:
+            return self.add_field_to_entries([entry_id], field)
+
+        name = field_id or ""
+        is_multiline = False
+        for t in self.field_templates:
+            if t.name.lower() == name.lower() and getattr(t, "is_multiline", False):
+                is_multiline = True
+                name = t.name
+                break
+
+        return self.add_field_to_entries(
+            [entry_id],
+            TextField(name=name, value=str(value) if value is not None else None, is_multiline=is_multiline),
+        )
+
+    def update_entry_field(
+        self,
+        entry_ids: list[int] | int,
+        field: BaseField,
+        content: Any,
+    ) -> None:
+        """Update an existing field value on an Entry."""
+        if isinstance(field, TextField):
+            self.update_text_field(
+                entry_ids,
+                field,
+                field.name,
+                str(content) if content is not None else "",
+                field.is_multiline,
+            )
+        elif isinstance(field, DatetimeField):
+            self.update_datetime_field(
+                entry_ids,
+                field,
+                field.name,
+                content,
+            )
+
+    def add_value_type(
+        self,
+        key: str,
+        name: str | None = None,
+        field_type: Any = None,
+        is_multiline: bool = False,
+        **kwargs: Any,
+    ) -> Any:
+        """Create a field template for key/name."""
+        t_name = name or key
+        if str(field_type).endswith("TEXT_BOX") or kwargs.get("is_box", False):
+            is_multiline = True
+        tmpl = TextFieldTemplate(name=t_name, is_multiline=is_multiline)
+        res = self.add_field_template(tmpl)
+        return res or tmpl
+
+    def ensure_value_type(
+        self,
+        key: str,
+        name: str | None = None,
+        field_type: Any = None,
+        is_default: bool = False,
+        **kwargs: Any,
+    ) -> Any:
+        t_name = name or key
+        for t in self.field_templates:
+            if t.name.lower() == t_name.lower():
+                return t
+        is_multiline = False
+        if str(field_type).endswith("TEXT_BOX"):
+            is_multiline = True
+        tmpl = TextFieldTemplate(name=t_name, is_multiline=is_multiline)
+        res = self.add_field_template(tmpl)
+        return res or tmpl
+
+    def get_value_type(self, key: str) -> Any:
+        for t in self.field_templates:
+            if t.name.lower() == key.lower():
+                return t
+        raise KeyError(f"Field template '{key}' not found")
 
     def remove_entry_field(
         self,
@@ -1483,14 +1854,42 @@ class Library:
 
         return tag
 
-    def get_tag_by_name(self, tag_name: str) -> Tag | None:
+    def get_tag_by_name(
+        self, tag_name: str, cased: bool = True, check_alternate: bool = False
+    ) -> Tag | None:
         with Session(self.engine) as session:
-            statement = (
-                select(Tag)
-                .options(selectinload(Tag.parent_tags), selectinload(Tag.aliases))
-                .outerjoin(TagAlias)
-                .where(or_(Tag.name == tag_name, TagAlias.name == tag_name))
-            )
+            tag_name_str = tag_name if cased else tag_name.lower()
+
+            name_set: set[str] = {tag_name_str}
+            if check_alternate:
+                alt = get_alt_tags(tag_name_str)
+                if alt:
+                    if not cased:
+                        alt = alt.lower()
+                    name_set.add(alt)
+
+            names = list(name_set)
+            base_opts = (selectinload(Tag.parent_tags), selectinload(Tag.aliases))
+            if cased:
+                statement = (
+                    select(Tag)
+                    .options(*base_opts)
+                    .outerjoin(TagAlias)
+                    .where(or_(Tag.name.in_(names), TagAlias.name.in_(names)))
+                )
+            else:
+                lowered = [n.lower() for n in names]
+                statement = (
+                    select(Tag)
+                    .options(*base_opts)
+                    .outerjoin(TagAlias)
+                    .where(
+                        or_(
+                            func.lower(Tag.name).in_(lowered),
+                            func.lower(TagAlias.name).in_(lowered),
+                        )
+                    )
+                )
 
             tag = session.scalar(statement)
 
@@ -1860,3 +2259,40 @@ class Library:
                 session.expunge(result)
 
         return "" if not result else result.name
+
+
+def safe_string_swap(original_string: str, A: str, B: str) -> str:
+    """Safely swaps all occurrences of substring A and substring B in original_string."""
+    escaped_A = re.escape(A)
+    escaped_B = re.escape(B)
+    pattern = re.compile(f"({escaped_A}|{escaped_B})")
+
+    def swap_match(match: re.Match[str]) -> str:
+        matched_text = match.group(0)
+        if matched_text == A:
+            return B
+        elif matched_text == B:
+            return A
+        return matched_text
+
+    return pattern.sub(swap_match, original_string)
+
+
+def get_alt_tags(tag: str) -> str | None:
+    """Return a single alternate tag string or None."""
+    if " " in tag and "_" in tag:
+        alt = safe_string_swap(tag, " ", "_")
+        if alt and alt != tag:
+            return alt
+
+    if "_" in tag:
+        alt = tag.replace("_", " ")
+        if alt != tag:
+            return alt
+
+    if " " in tag:
+        alt = tag.replace(" ", "_")
+        if alt != tag:
+            return alt
+
+    return None

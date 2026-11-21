@@ -1,8 +1,13 @@
 # SPDX-FileCopyrightText: (c) TagStudio Contributors
 # SPDX-License-Identifier: GPL-3.0-only
 
+from __future__ import annotations
 
-import semver
+
+try:
+    import semver
+except ImportError:
+    semver = None
 
 
 def strip_punctuation(string: str) -> str:
@@ -37,18 +42,22 @@ def strip_web_protocol(string: str) -> str:
 
 
 def is_version_outdated(current: str, latest: str) -> bool:
-    vcur = semver.Version.parse(current)
-    vlat = semver.Version.parse(latest)
-    assert vlat.prerelease is None and vlat.build is None
+    if semver is not None:
+        vcur = semver.Version.parse(current)
+        vlat = semver.Version.parse(latest)
+        assert vlat.prerelease is None and vlat.build is None
 
-    if vcur.major != vlat.major:
-        return vcur.major < vlat.major
-    elif vcur.minor != vlat.minor:
-        return vcur.minor < vlat.minor
-    elif vcur.patch != vlat.patch:
-        return vcur.patch < vlat.patch
+        if vcur.major != vlat.major:
+            return vcur.major < vlat.major
+        elif vcur.minor != vlat.minor:
+            return vcur.minor < vlat.minor
+        elif vcur.patch != vlat.patch:
+            return vcur.patch < vlat.patch
+        else:
+            return vcur.prerelease is not None or vcur.build is not None
     else:
-        return vcur.prerelease is not None or vcur.build is not None
+        from packaging.version import Version
+        return Version(current) < Version(latest)
 
 
 def format_duration(duration: int | float) -> str:
@@ -58,5 +67,5 @@ def format_duration(duration: int | float) -> str:
         hours, seconds = divmod(seconds, 3600)
         minutes, seconds = divmod(seconds, 60)
         return f"{hours}:{minutes:02}:{seconds:02}" if hours else f"{minutes}:{seconds:02}"
-    except OverflowError, ValueError:
+    except (OverflowError, ValueError):
         return "-:--"

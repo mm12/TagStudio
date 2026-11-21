@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from enum import Enum
 from typing import TYPE_CHECKING, Any, override
 
 from sqlalchemy import ForeignKey
@@ -40,6 +42,10 @@ class BaseField(Base):
 
     def clone_with_entry_id(self, entry_id: int) -> BaseField:  # pyright: ignore
         raise NotImplementedError()
+
+    @property
+    def type_key(self) -> str:
+        return self.name
 
     value: Any  # pyright: ignore
 
@@ -160,3 +166,52 @@ LEGACY_FIELD_MAP = {
     29: {"type": TextField, "name": "Composer", "is_multiline": False},
     30: {"type": TextField, "name": "Comments", "is_multiline": True},
 }
+
+
+
+class FieldTypeEnum(Enum):
+    TEXT_LINE = "Text Line"
+    TEXT_BOX = "Text Box"
+    TAGS = "Tags"
+    DATETIME = "Datetime"
+    BOOLEAN = "Checkbox"
+    NUMBER = "Number"
+
+
+@dataclass
+class DefaultField:
+    id: int
+    name: str
+    type: FieldTypeEnum
+    is_default: bool = False
+
+
+class FieldID(Enum):
+    """Only for bootstrapping content of DB table and test compatibility."""
+
+    TITLE = DefaultField(id=0, name="Title", type=FieldTypeEnum.TEXT_LINE, is_default=True)
+    AUTHOR = DefaultField(id=1, name="Author", type=FieldTypeEnum.TEXT_LINE)
+    ARTIST = DefaultField(id=2, name="Artist", type=FieldTypeEnum.TEXT_LINE)
+    URL = DefaultField(id=3, name="URL", type=FieldTypeEnum.TEXT_LINE)
+    DESCRIPTION = DefaultField(id=4, name="Description", type=FieldTypeEnum.TEXT_BOX)
+    NOTES = DefaultField(id=5, name="Notes", type=FieldTypeEnum.TEXT_BOX)
+    COLLATION = DefaultField(id=9, name="Collation", type=FieldTypeEnum.TEXT_LINE)
+    DATE = DefaultField(id=10, name="Date", type=FieldTypeEnum.DATETIME)
+    DATE_CREATED = DefaultField(id=11, name="Date Created", type=FieldTypeEnum.DATETIME)
+    DATE_MODIFIED = DefaultField(id=12, name="Date Modified", type=FieldTypeEnum.DATETIME)
+    DATE_TAKEN = DefaultField(id=13, name="Date Taken", type=FieldTypeEnum.DATETIME)
+    DATE_PUBLISHED = DefaultField(id=14, name="Date Published", type=FieldTypeEnum.DATETIME)
+    BOOK = DefaultField(id=17, name="Book", type=FieldTypeEnum.TEXT_LINE)
+    COMIC = DefaultField(id=18, name="Comic", type=FieldTypeEnum.TEXT_LINE)
+    SERIES = DefaultField(id=19, name="Series", type=FieldTypeEnum.TEXT_LINE)
+    MANGA = DefaultField(id=20, name="Manga", type=FieldTypeEnum.TEXT_LINE)
+    SOURCE = DefaultField(id=21, name="Source", type=FieldTypeEnum.TEXT_LINE)
+    DATE_UPLOADED = DefaultField(id=22, name="Date Uploaded", type=FieldTypeEnum.DATETIME)
+    DATE_RELEASED = DefaultField(id=23, name="Date Released", type=FieldTypeEnum.DATETIME)
+    VOLUME = DefaultField(id=24, name="Volume", type=FieldTypeEnum.TEXT_LINE)
+    ANTHOLOGY = DefaultField(id=25, name="Anthology", type=FieldTypeEnum.TEXT_LINE)
+    MAGAZINE = DefaultField(id=26, name="Magazine", type=FieldTypeEnum.TEXT_LINE)
+    PUBLISHER = DefaultField(id=27, name="Publisher", type=FieldTypeEnum.TEXT_LINE)
+    GUEST_ARTIST = DefaultField(id=28, name="Guest Artist", type=FieldTypeEnum.TEXT_LINE)
+    COMPOSER = DefaultField(id=29, name="Composer", type=FieldTypeEnum.TEXT_LINE)
+    COMMENTS = DefaultField(id=30, name="Comments", type=FieldTypeEnum.TEXT_LINE)

@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 
 # pyright: reportOptionalMemberAccess=false
+
+from __future__ import annotations
 from typing import override
 
 import structlog

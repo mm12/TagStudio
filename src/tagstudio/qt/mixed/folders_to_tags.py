@@ -3,10 +3,15 @@
 
 # pyright: reportOptionalMemberAccess=false
 
+from __future__ import annotations
+
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, override
-from warnings import deprecated
+try:
+    from warnings import deprecated
+except ImportError:
+    from typing_extensions import deprecated
 
 import structlog
 from PySide6 import QtCore, QtGui

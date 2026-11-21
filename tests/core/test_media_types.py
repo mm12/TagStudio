@@ -4,7 +4,7 @@
 
 from pathlib import Path
 
-from pytestqt.exceptions import pytest
+import pytest
 
 from tagstudio.core.media_types import MediaTypes
 

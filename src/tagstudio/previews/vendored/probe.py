@@ -3,6 +3,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Vendored from ffmpeg-python and ffmpeg-python PR#790 by amamic1803
 
+from __future__ import annotations
+
 
 import json
 import subprocess

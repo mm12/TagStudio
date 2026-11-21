@@ -3,6 +3,8 @@
 
 # TODO: Remove this file from the project, turning it into an external plugin.
 
+from __future__ import annotations
+
 from pathlib import Path
 from typing import override
 
