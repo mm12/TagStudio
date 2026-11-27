@@ -765,6 +765,7 @@ class QtDriver(DriverMixin, QObject):
         self.main_window.thumb_size_combobox.currentIndexChanged.connect(
             lambda: self.thumb_size_callback(self.main_window.thumb_size_combobox.currentIndex())
         )
+        self.thumb_size_callback(self.main_window.thumb_size_combobox.currentIndex())
 
         # Exclude hidden entries checkbox
         self.main_window.show_hidden_entries_checkbox.setChecked(False)  # Default: No
@@ -1294,6 +1295,8 @@ class QtDriver(DriverMixin, QObject):
         self.main_window.thumb_layout.setSpacing(
             min(self.main_window.thumb_size // spacing_divisor, min_spacing)
         )
+        self.main_window.thumb_layout.invalidate()
+        self.main_window.thumb_layout.update()
 
     def show_hidden_entries_callback(self):
         logger.info("Show Hidden Entries Changed", exclude=self.main_window.show_hidden_entries)

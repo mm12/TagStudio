@@ -71,6 +71,15 @@ class ThumbGridLayout(QLayout):
         self.driver.thumb_job_queue.queue.clear()
         self._render_cutoff = time.time()
 
+        if w := getattr(self.driver, "main_window", None):
+            current_thumb_size = w.thumb_size
+            for it in self._item_thumbs:
+                if it.thumb_size[0] != current_thumb_size:
+                    it.thumb_size = (current_thumb_size, current_thumb_size)
+                    it.thumb_button.thumb_size = (current_thumb_size, current_thumb_size)
+                    it.setFixedSize(current_thumb_size, current_thumb_size)
+                    it.set_filename_visibility(it.show_filename_label)
+
         base_size: tuple[int, int] = (
             self.driver.main_window.thumb_size,
             self.driver.main_window.thumb_size,
@@ -148,7 +157,7 @@ class ThumbGridLayout(QLayout):
         if w := getattr(self.driver, "main_window", None):
             base_size = (w.thumb_size, w.thumb_size)
         else:
-            base_size = (128, 128)
+            base_size = (512, 512)
         while index >= len(self._item_thumbs):
             show_filename = self.driver.settings.show_filenames_in_grid
             item = ItemThumb(
@@ -168,6 +177,14 @@ class ThumbGridLayout(QLayout):
         spacing = self.spacing()
 
         _item_thumb = self._item_thumb(0)
+        if w := getattr(self.driver, "main_window", None):
+            current_thumb_size = w.thumb_size
+            if _item_thumb.thumb_size[0] != current_thumb_size:
+                _item_thumb.thumb_size = (current_thumb_size, current_thumb_size)
+                _item_thumb.thumb_button.thumb_size = (current_thumb_size, current_thumb_size)
+                _item_thumb.setFixedSize(current_thumb_size, current_thumb_size)
+                _item_thumb.set_filename_visibility(_item_thumb.show_filename_label)
+
         item = self._items[0]
         item_size = item.sizeHint()
         item_width = item_size.width()

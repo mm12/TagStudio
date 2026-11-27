@@ -491,6 +491,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self, driver: QtDriver, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        driver.main_window = self
         self.rm = ResourceManager()
 
         # region Type declarations for variables that will be initialized in methods
