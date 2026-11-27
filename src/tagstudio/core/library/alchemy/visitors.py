@@ -166,24 +166,75 @@ class SQLBoolExpressionBuilder(BaseVisitor[ColumnElement[bool]]):
                     ~Entry.id.in_(has_datetime),
                 )
         elif node.type == ConstraintType.Date:
+            v = node.value.strip()
+            low_v = v.lower()
             now = _dt.now()
-            threshold: _dt | None = None
-            raw_val = node.value.strip().lower()
 
-            if raw_val in _DATE_DURATION_UNITS_TO_DAYS:
-                threshold = now - _timedelta(days=_DATE_DURATION_UNITS_TO_DAYS[raw_val])
-            else:
-                m = _DATE_DURATION_PATTERN.fullmatch(raw_val)
-                if m:
-                    amt = int(m.group("amount"))
-                    unit = m.group("unit").lower()
-                    if unit in _DATE_DURATION_UNITS_TO_HOURS:
-                        threshold = now - _timedelta(hours=amt * _DATE_DURATION_UNITS_TO_HOURS[unit])
-                    elif unit in _DATE_DURATION_UNITS_TO_DAYS:
-                        threshold = now - _timedelta(days=amt * _DATE_DURATION_UNITS_TO_DAYS[unit])
+            # Special keywords
+            if low_v == "today":
+                start = _dt(now.year, now.month, now.day)
+                return Entry.date_added >= start
 
-            if threshold is not None:
-                return Entry.date_added >= threshold
+            if low_v == "yesterday":
+                start = _dt(now.year, now.month, now.day) - _timedelta(days=1)
+                end = _dt(now.year, now.month, now.day)
+                return and_(Entry.date_added >= start, Entry.date_added < end)
+
+            if low_v in ("day", "1d"):
+                return Entry.date_added >= (now - _timedelta(days=1))
+
+            if low_v in ("week", "7d", "7days"):
+                return Entry.date_added >= (now - _timedelta(days=7))
+
+            if low_v in ("month", "30d"):
+                return Entry.date_added >= (now - _timedelta(days=30))
+
+            if low_v in ("year", "365d"):
+                return Entry.date_added >= (now - _timedelta(days=365))
+
+            # Generic relative durations, e.g. 2d, 2 days, 3w, 1month, 12h
+            if low_v in _DATE_DURATION_UNITS_TO_DAYS:
+                return Entry.date_added >= (now - _timedelta(days=_DATE_DURATION_UNITS_TO_DAYS[low_v]))
+
+            duration_match = _DATE_DURATION_PATTERN.fullmatch(low_v)
+            if duration_match is not None:
+                amount = int(duration_match.group("amount"))
+                unit = duration_match.group("unit").lower()
+                if unit in _DATE_DURATION_UNITS_TO_HOURS:
+                    return Entry.date_added >= (
+                        now - _timedelta(hours=amount * _DATE_DURATION_UNITS_TO_HOURS[unit])
+                    )
+                if unit in _DATE_DURATION_UNITS_TO_DAYS:
+                    return Entry.date_added >= (
+                        now - _timedelta(days=amount * _DATE_DURATION_UNITS_TO_DAYS[unit])
+                    )
+
+            # Comparison operators and ISO dates
+            op: str | None = None
+            date_str = v
+            if v.startswith(">=") or v.startswith("<="):
+                op = v[:2]
+                date_str = v[2:].strip()
+            elif v.startswith(">") or v.startswith("<"):
+                op = v[0]
+                date_str = v[1:].strip()
+
+            try:
+                parsed = _dt.fromisoformat(date_str)
+                if op is None:
+                    start = _dt(parsed.year, parsed.month, parsed.day)
+                    end = start + _timedelta(days=1)
+                    return and_(Entry.date_added >= start, Entry.date_added < end)
+                elif op == ">":
+                    return Entry.date_added > parsed
+                elif op == "<":
+                    return Entry.date_added < parsed
+                elif op == ">=":
+                    return Entry.date_added >= parsed
+                elif op == "<=":
+                    return Entry.date_added <= parsed
+            except Exception:
+                pass
 
             return ilike_op(func.coalesce(Entry.date_added, ""), f"%{node.value}%")
         elif node.type == ConstraintType.Order:

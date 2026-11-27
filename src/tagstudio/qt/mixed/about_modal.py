@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
+from typing import override
 
 from PIL import ImageQt
 from PySide6.QtCore import QSize, Qt
@@ -61,7 +62,7 @@ class AboutModal(QWidget):
         pixel_ratio = self.devicePixelRatio()
         self.setStyleSheet("QLabel {color: white}")
 
-        self.setWindowModality(Qt.WindowModality.ApplicationModal)
+        self.setWindowModality(Qt.WindowModality.NonModal)
         self.setFixedWidth(600)
         self.setMinimumHeight(600)
         self.setMaximumHeight(900)
@@ -284,3 +285,10 @@ class AboutModal(QWidget):
 
         self.root_layout.addWidget(self.content_widget)
         self.root_layout.addWidget(self.button_widget)
+
+    @override
+    def show(self) -> None:
+        """Show and focus this modal, even if it already exists."""
+        super().show()
+        self.raise_()
+        self.activateWindow()

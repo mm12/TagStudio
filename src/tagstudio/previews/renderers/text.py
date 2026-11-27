@@ -45,6 +45,17 @@ logger = structlog.get_logger(__name__)
 class TextPreview(BasePreview):
     media_type_name = "plaintext"
     font = ImageFont.load_default(20)
+    for _cand in (
+        Path("C:/Windows/Fonts/meiryo.ttc"),
+        Path("C:/Windows/Fonts/msgothic.ttc"),
+        Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
+    ):
+        if _cand.exists():
+            try:
+                font = ImageFont.truetype(str(_cand), size=20)
+                break
+            except Exception:
+                pass
 
     @override
     @classmethod
@@ -134,10 +145,22 @@ def text_thumb(
             "\n".join(textwrap.wrap(line, width=40)) for line in text.splitlines()
         )
 
-        # TODO: Get this path from the ResourceManager, when that can handle fonts.
+        # Try to use a TrueType font with broad Unicode coverage (including CJK)
+        candidates = (
+            Path("C:/Windows/Fonts/meiryo.ttc"),
+            Path("C:/Windows/Fonts/msgothic.ttc"),
+            Path("C:/Windows/Fonts/msmincho.ttc"),
+            Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
+            Path("/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"),
+            Path(__file__).parents[2] / "resources/fonts/JetBrainsMono/JetBrainsMono.ttf",
+        )
         font_path = str(
             Path(__file__).parents[2] / "resources/fonts/JetBrainsMono/JetBrainsMono.ttf"
         )
+        for cand in candidates:
+            if cand.exists():
+                font_path = str(cand)
+                break
         # logger.info(font_path)
 
         image_bytes = highlight(

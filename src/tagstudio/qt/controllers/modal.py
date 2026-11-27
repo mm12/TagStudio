@@ -36,7 +36,7 @@ class Modal(QWidget):
     ):
         super().__init__()
         self.setWindowTitle(title if window_title is None else window_title)
-        self.setWindowModality(Qt.WindowModality.ApplicationModal)
+        self.setWindowModality(Qt.WindowModality.NonModal)
         self.setLayout(
             ModalView(
                 content_widget=content_widget,
@@ -70,6 +70,13 @@ class Modal(QWidget):
                 )
 
         content_widget.parent_post_init()
+
+    @override
+    def show(self) -> None:
+        """Show and focus this modal, even if it already exists."""
+        super().show()
+        self.raise_()
+        self.activateWindow()
 
     @override
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:

@@ -159,6 +159,12 @@ def test_date_constraint_accepts_generic_relative_duration(search_library: Libra
     assert isinstance(results.total_count, int)
 
 
+def test_date_constraint_accepts_today_yesterday_and_operators(search_library: Library):
+    for q in ("date:today", "date:yesterday", 'date:">=2020-01-01"', "date:2020-01-01", "date:<2030-01-01"):
+        results = search_library.search_library(BrowsingState.from_search_query(q), page_size=500)
+        assert isinstance(results.total_count, int)
+
+
 def test_path_constraint_accepts_quoted_regex(search_library: Library):
     # Regression: quoted slash-delimited path regex should be evaluated as regex.
     verify_count(search_library, 'path:"/comp/"', 5)

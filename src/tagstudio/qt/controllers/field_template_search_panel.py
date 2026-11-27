@@ -36,7 +36,11 @@ class FieldTemplateSearchPanel(SearchPanel[BaseFieldTemplate]):
     ) -> None:
         super().__init__(
             view=view
-            or SearchPanelView(Translations["home.search_field_templates"], is_chooser=is_chooser),
+            or SearchPanelView(
+                Translations["home.search_field_templates"],
+                create_text=Translations["field_template.create"],
+                is_chooser=is_chooser,
+            ),
             exclude=[],
             is_chooser=is_chooser,
         )

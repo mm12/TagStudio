@@ -50,7 +50,7 @@ import traceback
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import suppress
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Qt, QThreadPool, QTimer
 from PySide6.QtGui import QGuiApplication, QTextOption
@@ -421,6 +421,31 @@ def preview_paths_to_fields(
   return results
 
 
+def _with_db_lock_retry(
+  fn: Callable[..., Any],
+  *args: Any,
+  max_retries: int = 50,
+  initial_delay: float = 0.05,
+  max_delay: float = 0.5,
+  cancel_check: Callable[[], bool] | None = None,
+  **kwargs: Any,
+) -> Any:
+  """Execute a database operation with exponential backoff if the database is locked."""
+  delay = initial_delay
+  for attempt in range(max_retries):
+    if cancel_check and cancel_check():
+      return None
+    try:
+      return fn(*args, **kwargs)
+    except Exception as exc:
+      msg = str(exc).lower()
+      if ("locked" in msg or "busy" in msg) and attempt < max_retries - 1:
+        time.sleep(delay)
+        delay = min(delay * 1.5, max_delay)
+        continue
+      raise
+
+
 # ** TODO: document the optional 'field_types' parameter (maps field keys to FieldTypeEnum)
 def apply_paths_to_fields(
   library: Library,
@@ -431,6 +456,7 @@ def apply_paths_to_fields(
   field_types: dict[str, FieldTypeEnum] | None = None,
   allow_existing: bool = False,
   entries_cache: dict[int, Entry] | None = None,
+  cancel_check: Callable[[], bool] | None = None,
 ) -> int:
   """Apply field updates to entries.
 
@@ -445,11 +471,16 @@ def apply_paths_to_fields(
   applied = 0
 
   for upd in updates:
+    if cancel_check and cancel_check():
+      break
+
     entry = None
     if entries_cache is not None:
       entry = entries_cache.get(upd.entry_id)
     if entry is None:
-      entry = unwrap(library.get_entry_full(upd.entry_id))
+      entry = unwrap(
+        _with_db_lock_retry(library.get_entry_full, upd.entry_id, cancel_check=cancel_check)
+      )
 
     # Group proposed updates by field key to handle duplicates and overwrites deterministically
     grouped: dict[str, list[str]] = {}
@@ -457,6 +488,9 @@ def apply_paths_to_fields(
       grouped.setdefault(key, []).append(value)
 
     for key, values in grouped.items():
+      if cancel_check and cancel_check():
+        break
+
       # Special-case: apply exact tag matches when mapping uses the TAGS key.
       # Values are expected to be one or more tag names possibly separated by
       # whitespace (e.g. "cat dog"). We resolve each name via
@@ -490,7 +524,13 @@ def apply_paths_to_fields(
             continue
           for name in parts:
             try:
-              t = library.get_tag_by_name(name, cased=False, check_alternate=True)
+              t = _with_db_lock_retry(
+                library.get_tag_by_name,
+                name,
+                cased=False,
+                check_alternate=True,
+                cancel_check=cancel_check,
+              )
             except Exception:
               t = None
             if t is not None:
@@ -499,10 +539,16 @@ def apply_paths_to_fields(
                 tag_ids.add(int(t.id))
         if tag_ids:
           try:
-            added = library.add_tags_to_entries(upd.entry_id, list(tag_ids))
+            added = _with_db_lock_retry(
+              library.add_tags_to_entries,
+              upd.entry_id,
+              list(tag_ids),
+              cancel_check=cancel_check,
+            )
             applied += int(added or 0)
-          except Exception:
-            # Best-effort PoC: ignore failures
+          except Exception as e:
+            if "locked" in str(e).lower():
+              raise
             pass
         # move on to next key
         continue
@@ -513,21 +559,25 @@ def apply_paths_to_fields(
         if field_types and key in field_types:
           ftype = field_types[key]
         if callable(_ensure_fn):
-          _ensure_fn(key, name=None, field_type=ftype)
+          _with_db_lock_retry(
+            _ensure_fn, key, name=None, field_type=ftype, cancel_check=cancel_check
+          )
         else:
           try:
-            library.get_value_type(key)
+            _with_db_lock_retry(library.get_value_type, key, cancel_check=cancel_check)
           except Exception:
             _create_fn = (
               getattr(library, "create_value_type", None)
               or getattr(library, "add_value_type", None)
             )
             if callable(_create_fn):
-              _create_fn(key, name=None, field_type=ftype)
+              _with_db_lock_retry(
+                _create_fn, key, name=None, field_type=ftype, cancel_check=cancel_check
+              )
             else:
-              library.get_value_type(key)
+              _with_db_lock_retry(library.get_value_type, key, cancel_check=cancel_check)
       else:
-        library.get_value_type(key)
+        _with_db_lock_retry(library.get_value_type, key, cancel_check=cancel_check)
 
       existing_fields = [f for f in entry.fields if f.type_key == key]
       existing_values = [(f.value or "") for f in existing_fields]
@@ -546,13 +596,25 @@ def apply_paths_to_fields(
           if i < len(existing_fields):
             # Only write if changing the value
             if (existing_values[i] if i < len(existing_values) else "") != val:
-              library.update_entry_field(entry.id, existing_fields[i], val)
+              _with_db_lock_retry(
+                library.update_entry_field,
+                entry.id,
+                existing_fields[i],
+                val,
+                cancel_check=cancel_check,
+              )
               applied += 1
           else:
             # Skip appending if exact duplicate already exists
             if val in existing_values:
               continue
-            if library.add_field_to_entry(entry.id, field_id=key, value=val):
+            if _with_db_lock_retry(
+              library.add_field_to_entry,
+              entry.id,
+              field_id=key,
+              value=val,
+              cancel_check=cancel_check,
+            ):
               applied += 1
         continue
 
@@ -576,7 +638,13 @@ def apply_paths_to_fields(
           continue
         next_val = remaining.pop(0)
         if current != next_val:
-          library.update_entry_field(entry.id, f, next_val)
+          _with_db_lock_retry(
+            library.update_entry_field,
+            entry.id,
+            f,
+            next_val,
+            cancel_check=cancel_check,
+          )
           applied += 1
           existing_values.append(next_val)
           seen_existing.add(next_val)
@@ -584,7 +652,13 @@ def apply_paths_to_fields(
       for val in remaining:
         if val in seen_existing:
           continue
-        if library.add_field_to_entry(entry.id, field_id=key, value=val):
+        if _with_db_lock_retry(
+          library.add_field_to_entry,
+          entry.id,
+          field_id=key,
+          value=val,
+          cancel_check=cancel_check,
+        ):
           applied += 1
           seen_existing.add(val)
           existing_values.append(val)
@@ -1447,7 +1521,12 @@ class PathsToFieldsModal(QWidget):
           if folder_tag_ids:
             try:
               entry_ids = [u.entry_id for u in ups]
-              self.library.add_tags_to_entries(entry_ids, list(folder_tag_ids))
+              _with_db_lock_retry(
+                self.library.add_tags_to_entries,
+                entry_ids,
+                list(folder_tag_ids),
+                cancel_check=lambda: getattr(self, "_cancel_apply", False),
+              )
             except Exception:
               # best-effort bulk add; ignore failures and fallback to per-entry adds
               pass
@@ -1456,7 +1535,12 @@ class PathsToFieldsModal(QWidget):
         # Prefetch entries for this batch and populate the entry cache
         try:
           entry_ids = [u.entry_id for u in batch]
-          for e in self.library.get_entries_full(entry_ids):
+          entries = _with_db_lock_retry(
+            self.library.get_entries_full,
+            entry_ids,
+            cancel_check=lambda: getattr(self, "_cancel_apply", False),
+          )
+          for e in entries:
             try:
               self._entry_cache[int(e.id)] = e
             except Exception:
@@ -1468,7 +1552,7 @@ class PathsToFieldsModal(QWidget):
         for i, upd in enumerate(batch, start=batch_start + 1):
           if getattr(self, "_cancel_apply", False):
             break
-          with suppress(Exception):
+          try:
             apply_paths_to_fields(
               self.library,
               [upd],
@@ -1476,7 +1560,10 @@ class PathsToFieldsModal(QWidget):
               field_types=field_types,
               allow_existing=allow_existing,
               entries_cache=self._entry_cache,
+              cancel_check=lambda: getattr(self, "_cancel_apply", False),
             )
+          except Exception:
+            pass
           yield PreviewProgress(index=i, total=total, path=upd.path, update=upd)
     finally:
       if _saved_logger is not None and _libmod is not None:

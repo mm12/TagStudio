@@ -42,7 +42,7 @@ class UpdateAvailableMessageBox(QMessageBox):
         )
         icon.setDevicePixelRatio(pixel_ratio)
         self.setIconPixmap(icon)
-        self.setWindowModality(Qt.WindowModality.ApplicationModal)
+        self.setWindowModality(Qt.WindowModality.NonModal)
         self.setStyleSheet("QPushButton {padding: 3px 8px;}")
 
         self.setStandardButtons(
